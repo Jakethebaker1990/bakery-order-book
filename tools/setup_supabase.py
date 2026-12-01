@@ -4,6 +4,8 @@ Uses the Supabase Management API with an access token that the session's network
 proxy adds to requests, so no key is stored in this file or printed.
 
     python3 tools/setup_supabase.py <project-ref> <site-url> [--owner-email you@example.com] [--skip-import]
+    python3 tools/setup_supabase.py functions <project-ref>        # redeploy server functions only
+    python3 tools/setup_supabase.py owner <project-ref> <email>    # give an account the Team button
 
 Steps: create tables and security rules, turn off public sign-up, set the site address for
 sign-in emails, write config.js, import export/ (records + photos), deploy the ask-claude
@@ -46,7 +48,45 @@ def call(method, url, body=None, headers=None, raw=None, ctype="application/json
         raise SystemExit(f"{method} {url.split('?')[0]} failed ({e.code}): {msg}")
 
 
+def deploy_functions(ref):
+    for fn_dir in sorted(glob.glob(os.path.join(ROOT, "supabase", "functions", "*"))):
+        slug = os.path.basename(fn_dir)
+        with open(os.path.join(fn_dir, "index.ts"), "rb") as f:
+            code = f.read()
+        boundary = uuid.uuid4().hex
+        meta = json.dumps({"name": slug, "entrypoint_path": "index.ts", "verify_jwt": True}).encode()
+        body = (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"metadata\"\r\nContent-Type: application/json\r\n\r\n".encode()
+            + meta
+            + f"\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"index.ts\"\r\nContent-Type: application/typescript\r\n\r\n".encode()
+            + code
+            + f"\r\n--{boundary}--\r\n".encode()
+        )
+        call("POST", f"{API}/projects/{ref}/functions/deploy?slug={slug}", raw=body,
+             ctype=f"multipart/form-data; boundary={boundary}")
+        print(f"   deployed {slug}")
+
+
+def make_owner(ref, email):
+    keys = call("GET", f"{API}/projects/{ref}/api-keys?reveal=true")
+    service = next(k["api_key"] for k in keys if k.get("name") == "service_role")
+    svc = {"apikey": service, "Authorization": f"Bearer {service}"}
+    url = f"https://{ref}.supabase.co"
+    users = call("GET", f"{url}/auth/v1/admin/users?per_page=500", headers=svc)["users"]
+    u = next((x for x in users if (x.get("email") or "").lower() == email.lower()), None)
+    if not u:
+        raise SystemExit(f"No account for {email} yet. Invite it first.")
+    meta = dict(u.get("app_metadata") or {})
+    meta["role"] = "owner"
+    call("PUT", f"{url}/auth/v1/admin/users/{u['id']}", {"app_metadata": meta}, svc)
+    print(f"   {email} is now an owner (sees the Team button)")
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "functions":
+        return deploy_functions(sys.argv[2])
+    if len(sys.argv) > 1 and sys.argv[1] == "owner":
+        return make_owner(sys.argv[2], sys.argv[3])
     ap = argparse.ArgumentParser()
     ap.add_argument("ref")
     ap.add_argument("site_url")
@@ -113,26 +153,14 @@ def main():
         print("5-6/7 Skipping data import")
 
     if not a.skip_function:
-        print("7/7 Deploying the ask-claude function (photo reading)")
-        fn_dir = os.path.join(ROOT, "supabase", "functions", "ask-claude")
-        with open(os.path.join(fn_dir, "index.ts"), "rb") as f:
-            code = f.read()
-        boundary = uuid.uuid4().hex
-        meta = json.dumps({"name": "ask-claude", "entrypoint_path": "index.ts", "verify_jwt": True}).encode()
-        body = (
-            f"--{boundary}\r\nContent-Disposition: form-data; name=\"metadata\"\r\nContent-Type: application/json\r\n\r\n".encode()
-            + meta
-            + f"\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"index.ts\"\r\nContent-Type: application/typescript\r\n\r\n".encode()
-            + code
-            + f"\r\n--{boundary}--\r\n".encode()
-        )
-        call("POST", f"{API}/projects/{ref}/functions/deploy?slug=ask-claude", raw=body,
-             ctype=f"multipart/form-data; boundary={boundary}")
+        print("7/7 Deploying server functions (photo reading, team accounts)")
+        deploy_functions(ref)
 
     if a.owner_email:
         print("Inviting the owner by email")
         call("POST", f"{url}/auth/v1/invite", {"email": a.owner_email, "data": {}}, svc)
         print("   Invite sent. Open the email and choose a password.")
+        make_owner(ref, a.owner_email)
     print("Done.")
 
 

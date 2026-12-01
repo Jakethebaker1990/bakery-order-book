@@ -8,6 +8,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UPLOADS = {}
+STAFF = [{"id": "u-owner", "email": "owner@example.com", "name": "Jake", "owner": True, "joined": True,
+          "invitedAt": "2026-12-01T00:00:00Z", "lastSignIn": "2026-12-01T00:00:00Z", "you": True}]
 
 
 class H(http.server.SimpleHTTPRequestHandler):
@@ -58,6 +60,19 @@ class H(http.server.SimpleHTTPRequestHandler):
             req = json.loads(body or b"{}")
             text = json.dumps({"customer": "Test Customer", "items": [{"name": "Cupcakes", "qty": 12}]}) if req.get("mode") == "json" else "ok"
             return self.send_bytes(200, json.dumps({"text": text}).encode(), "application/json")
+        if p == "/mockapi/functions/v1/manage-staff":
+            req = json.loads(body or b"{}")
+            a = req.get("action")
+            if a == "invite":
+                em = req.get("email", "").lower()
+                if not any(x["email"] == em for x in STAFF):
+                    STAFF.append({"id": "u-" + str(len(STAFF)), "email": em, "name": "", "owner": False, "joined": False,
+                                  "invitedAt": "2026-12-01T00:00:00Z", "lastSignIn": None, "you": False})
+                return self.send_bytes(200, b'{"ok":true}', "application/json")
+            if a == "remove":
+                STAFF[:] = [x for x in STAFF if x["id"] != req.get("id")]
+                return self.send_bytes(200, b'{"ok":true}', "application/json")
+            return self.send_bytes(200, json.dumps({"people": STAFF}).encode(), "application/json")
         return self.send_bytes(404, b"{}", "application/json")
 
 

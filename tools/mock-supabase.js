@@ -11,7 +11,7 @@
   var state;
   try { state = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
   if (!state) {
-    state = { docs: {}, profiles: {}, users: { 'u-owner': { id: 'u-owner', email: 'owner@example.com', password: 'bakery123', user_metadata: {} } }, session: null };
+    state = { docs: {}, profiles: {}, users: { 'u-owner': { id: 'u-owner', email: 'owner@example.com', password: 'bakery123', user_metadata: {}, app_metadata: { role: 'owner' } } }, session: null };
     (window.__MOCK_SEED || []).forEach(function (r) { state.docs[r.collection + '\u0000' + r.id] = r; });
   }
   function save() { localStorage.setItem(KEY, JSON.stringify(state)); }
@@ -77,11 +77,12 @@
       return {
         auth: {
           getSession: async function () { return { data: { session: session() }, error: null }; },
+          getUser: async function () { var s = session(); return { data: { user: s ? Object.assign({}, s.user, { app_metadata: clone(state.users[s.user.id].app_metadata || {}) }) : null }, error: null }; },
           onAuthStateChange: function (cb) { authCbs.push(cb); return { data: { subscription: { unsubscribe: function () {} } } }; },
           signInWithPassword: async function (o) {
             var u = Object.values(state.users).find(function (x) { return x.email === o.email && x.password === o.password; });
             if (!u) return { data: {}, error: { message: 'Invalid login credentials' } };
-            state.session = { access_token: 'mock-token', user: { id: u.id, email: u.email, user_metadata: clone(u.user_metadata) } }; save();
+            state.session = { access_token: 'mock-token', user: { id: u.id, email: u.email, user_metadata: clone(u.user_metadata), app_metadata: clone(u.app_metadata || {}) } }; save();
             authCbs.forEach(function (cb) { cb('SIGNED_IN', state.session); });
             return { data: { session: state.session }, error: null };
           },

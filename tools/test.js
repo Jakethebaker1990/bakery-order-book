@@ -105,6 +105,23 @@ const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (
   const nm = await page.evaluate(async () => (await (await window.claude.use('user')).me()).name);
   check(nm === 'Jake', 'signed-in name is available to the page');
 
+  // Owner can invite and remove team accounts.
+  check(await page.isVisible('#teamBtn'), 'owner sees the Team button');
+  await page.click('#teamBtn');
+  await page.waitForSelector('#teamPanel .person');
+  await page.fill('#tpEmail', 'katie@example.com');
+  await page.click('#teamPanel .go');
+  await page.waitForSelector('#teamPanel .msg.ok:not(:empty)');
+  await page.waitForFunction(() => document.querySelector('#teamPanel').textContent.includes('katie@example.com'));
+  check(/Hasn't joined yet/.test(await page.textContent('#teamPanel')), 'invited person shows as not joined yet');
+  await page.screenshot({ path: path.join(ROOT, 'tools', 'shot-team.png') });
+  await page.click('#teamPanel [data-remove]');
+  await page.click('#teamPanel [data-remove]');
+  await page.waitForFunction(() => ![...document.querySelectorAll('#teamPanel .person')].some(e => e.textContent.includes('katie@example.com')));
+  check(true, 'removing someone takes two taps and works');
+  await page.click('#tpClose');
+  check(await page.isHidden('#teamPanel'), 'Team panel closes');
+
   // Stays signed in after reload.
   await page.reload();
   await page.waitForSelector('#authGate', { state: 'hidden', timeout: 15000 });

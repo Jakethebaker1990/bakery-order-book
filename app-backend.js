@@ -307,7 +307,7 @@
   var user = Object.freeze({
     id: async function () { return me.id; },
     me: async function () { return { id: me.id, name: me.name, email: me.email, guest: false }; },
-    isOwner: async function () { return true; },
+    isOwner: async function () { return !!me.owner; },
     canEdit: async function () { return true; },
     can: async function () { return true; },
     profiles: async function (ids) {
@@ -501,7 +501,13 @@
     me.id = session.user.id;
     me.email = session.user.email || '';
     me.name = (session.user.user_metadata && session.user.user_metadata.name) || '';
+    me.owner = !!(session.user.app_metadata && session.user.app_metadata.role === 'owner');
     await shareTokenWithWorker(session);
+    // Check the owner role with the server, so a role given after sign-in shows up right away.
+    try {
+      var fresh = await sb.auth.getUser();
+      if (fresh.data && fresh.data.user) me.owner = !!(fresh.data.user.app_metadata && fresh.data.user.app_metadata.role === 'owner');
+    } catch (e) {}
     if (linkType === 'invite' || linkType === 'recovery') { show('setpass'); return; }
     if (!me.name) {
       var p = await sb.from('profiles').select('name').eq('id', me.id).maybeSingle();
@@ -526,6 +532,7 @@
     f.className = 'appfoot'; f.id = 'appFoot';
     f.innerHTML = '<span>Signed in as <b id="appFootWho"></b></span><button type="button" id="appFootName">Change name</button><button type="button" id="appFootOut">Sign out</button>';
     document.body.appendChild(f);
+    if (me.owner) addTeamButton();
     document.getElementById('appFootWho').textContent = me.name || me.email;
     document.getElementById('appFootOut').addEventListener('click', async function () {
       await sb.auth.signOut();
@@ -536,6 +543,162 @@
       var nm = (prompt('Your name', me.name) || '').trim();
       if (nm) { await saveName(nm); document.getElementById('appFootWho').textContent = nm; }
     });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Team accounts (owner only): invite, resend, remove                 */
+  /* ------------------------------------------------------------------ */
+  var teamCss = '' +
+    '.teambtn{position:fixed;left:calc(16px + env(safe-area-inset-left,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:25;min-height:54px;padding:0 18px;border-radius:99px;border:1px solid #D8DEE6;background:#fff;color:#1B2230;font:600 16px "Handlee","Segoe Print","Comic Sans MS",system-ui,sans-serif;display:flex;align-items:center;gap:8px;box-shadow:0 6px 18px rgba(0,0,0,.12);cursor:pointer}' +
+    '.teambtn svg{width:22px;height:22px;color:#B3264F}' +
+    '#teamPanel{position:fixed;inset:0;z-index:900;background:rgba(8,11,18,.55);display:flex;align-items:flex-end;justify-content:center;font:17px/1.45 "Handlee","Segoe Print","Comic Sans MS",system-ui,sans-serif;color:#1B2230}' +
+    '#teamPanel[hidden]{display:none!important}' +
+    '#teamPanel .tp{background:#fff;width:100%;max-width:560px;max-height:92vh;overflow:auto;border-radius:18px 18px 0 0;padding:14px 16px calc(20px + env(safe-area-inset-bottom,0px));overscroll-behavior:contain}' +
+    '@media (min-width:640px){#teamPanel{align-items:center}#teamPanel .tp{border-radius:18px}}' +
+    '#teamPanel .tphead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}' +
+    '#teamPanel h2{margin:0;font-size:24px}' +
+    '#teamPanel .x{width:44px;height:44px;border:0;background:transparent;font-size:28px;line-height:1;color:#566175;cursor:pointer}' +
+    '#teamPanel .hint{margin:0 0 12px;color:#566175;font-size:15px}' +
+    '#teamPanel form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-bottom:10px}' +
+    '#teamPanel input{min-width:0;min-height:46px;border:1px solid #D8DEE6;border-radius:10px;padding:0 12px;font:16px inherit;font-family:inherit;color:#1B2230}' +
+    '#teamPanel .go{min-height:46px;border:0;border-radius:10px;background:#B3264F;color:#fff;font:inherit;font-weight:700;padding:0 16px;cursor:pointer;white-space:nowrap}' +
+    '#teamPanel .go:disabled{opacity:.6}' +
+    '#teamPanel .msg{font-size:15px;border-radius:10px;padding:10px 12px;margin-bottom:12px}' +
+    '#teamPanel .msg:empty{display:none}' +
+    '#teamPanel .msg.bad{background:#FBEAEA;color:#8E1B14}#teamPanel .msg.ok{background:#E6F4EC;color:#146B3E}' +
+    '#teamPanel .person{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center;border:1px solid #D8DEE6;border-radius:12px;padding:10px 12px;margin-bottom:8px}' +
+    '#teamPanel .pn{font-weight:700;overflow-wrap:anywhere}' +
+    '#teamPanel .pe{font-size:14px;color:#566175;overflow-wrap:anywhere}' +
+    '#teamPanel .ps{grid-column:1/-1;font-size:13px;color:#566175}' +
+    '#teamPanel .ps .pend{color:#8F5B0C;font-weight:700}' +
+    '#teamPanel .pact{display:flex;gap:6px;grid-row:1/3;grid-column:2}' +
+    '#teamPanel .sm{min-height:38px;padding:0 12px;border-radius:9px;border:1px solid #D8DEE6;background:#fff;font:inherit;font-size:14px;font-weight:600;cursor:pointer;color:#1B2230}' +
+    '#teamPanel .sm.del{color:#B3261E}#teamPanel .sm.del.armed{background:#D7141A;border-color:#D7141A;color:#fff}' +
+    '#teamPanel .badge{display:inline-block;font-size:11px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;background:#B3264F;color:#fff;border-radius:99px;padding:3px 8px;margin-left:6px;vertical-align:2px}';
+  var PEOPLE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><circle cx="17" cy="9" r="2.5"/><path d="M15.5 14.2A4.5 4.5 0 0 1 21 18.5"/></svg>';
+  var team = { people: null, busy: false, msg: '', kind: 'ok', armed: null, armTimer: 0 };
+
+  function addTeamButton() {
+    if (document.getElementById('teamBtn')) return;
+    var st = document.createElement('style'); st.textContent = teamCss; document.head.appendChild(st);
+    var b = document.createElement('button');
+    b.type = 'button'; b.id = 'teamBtn'; b.className = 'teambtn';
+    b.innerHTML = PEOPLE_SVG + '<span>Team</span>';
+    b.addEventListener('click', openTeam);
+    document.body.appendChild(b);
+    var foot = document.getElementById('appFoot');
+    if (foot) {
+      var fb = document.createElement('button'); fb.type = 'button'; fb.textContent = 'Team accounts';
+      fb.addEventListener('click', openTeam); foot.insertBefore(fb, foot.children[1]);
+    }
+    var p = document.createElement('div');
+    p.id = 'teamPanel'; p.hidden = true;
+    p.addEventListener('click', function (e) { if (e.target === p) closeTeam(); });
+    document.body.appendChild(p);
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !p.hidden) closeTeam(); });
+  }
+
+  async function staff(action, extra) {
+    var s = await sb.auth.getSession();
+    var token = s.data.session && s.data.session.access_token;
+    var resp = await fetch(CFG.url + '/functions/v1/manage-staff', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, apikey: CFG.anonKey },
+      body: JSON.stringify(Object.assign({ action: action, redirectTo: location.origin + location.pathname }, extra || {}))
+    });
+    var out = {};
+    try { out = await resp.json(); } catch (e) {}
+    if (!resp.ok) throw err(out.code || 'unavailable', out.message || 'That didn\'t work. Try again.');
+    return out;
+  }
+
+  function fmtDay(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined });
+  }
+
+  function renderTeam() {
+    var p = document.getElementById('teamPanel');
+    if (!p || p.hidden) return;
+    var kept = p.querySelector('#tpEmail') ? p.querySelector('#tpEmail').value : '';
+    var list;
+    if (team.people === null) list = '<p class="hint">Loading…</p>';
+    else if (!team.people.length) list = '<p class="hint">No accounts yet.</p>';
+    else list = team.people.map(function (u) {
+      var title = u.name || u.email;
+      var badge = u.owner ? '<span class="badge">Owner</span>' : '';
+      var status = u.you ? 'This is you' :
+        u.joined ? 'Last signed in ' + h(fmtDay(u.lastSignIn)) :
+        '<span class="pend">Hasn\'t joined yet</span> · invite sent ' + h(fmtDay(u.invitedAt));
+      var acts = '';
+      if (!u.joined && !u.you) acts += '<button type="button" class="sm" data-resend="' + h(u.email) + '">Resend</button>';
+      if (!u.owner && !u.you) acts += '<button type="button" class="sm del' + (team.armed === u.id ? ' armed' : '') + '" data-remove="' + h(u.id) + '">' + (team.armed === u.id ? 'Tap to confirm' : 'Remove') + '</button>';
+      return '<div class="person"><div class="pn">' + h(title) + badge + '</div>' +
+        (acts ? '<div class="pact">' + acts + '</div>' : '') +
+        (u.name ? '<div class="pe">' + h(u.email) + '</div>' : '') +
+        '<div class="ps">' + status + '</div></div>';
+    }).join('');
+    p.innerHTML = '<div class="tp" role="dialog" aria-modal="true" aria-labelledby="tpTitle">' +
+      '<div class="tphead"><h2 id="tpTitle">Team accounts</h2><button type="button" class="x" aria-label="Close" id="tpClose">×</button></div>' +
+      '<p class="hint">Invite someone by email. They get a link to choose a password, then they\'re in.</p>' +
+      '<form id="tpForm" novalidate><input type="email" id="tpEmail" placeholder="their@email.com" autocomplete="off" aria-label="Email to invite" required>' +
+      '<button class="go" ' + (team.busy ? 'disabled' : '') + '>' + (team.busy ? 'Sending…' : 'Send invite') + '</button></form>' +
+      '<div class="msg ' + team.kind + '" role="status">' + h(team.msg) + '</div>' + list + '</div>';
+    p.querySelector('#tpEmail').value = kept;
+    p.querySelector('#tpClose').addEventListener('click', closeTeam);
+    p.querySelector('#tpForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var em = p.querySelector('#tpEmail').value.trim();
+      if (!em) { team.msg = 'Type their email first.'; team.kind = 'bad'; renderTeam(); return; }
+      invite(em, false);
+    });
+    p.querySelectorAll('[data-resend]').forEach(function (b) { b.addEventListener('click', function () { invite(b.dataset.resend, true); }); });
+    p.querySelectorAll('[data-remove]').forEach(function (b) { b.addEventListener('click', function () { removePerson(b.dataset.remove); }); });
+  }
+
+  async function loadTeam() {
+    try { team.people = (await staff('list')).people; }
+    catch (e) { team.people = team.people || []; team.msg = e.message; team.kind = 'bad'; }
+    renderTeam();
+  }
+  async function invite(email, resend) {
+    if (team.busy) return;
+    team.busy = true; team.msg = ''; renderTeam();
+    try {
+      await staff('invite', { email: email });
+      team.msg = (resend ? 'Invite sent again to ' : 'Invite sent to ') + email + '. They should check their email (and spam).';
+      team.kind = 'ok';
+      var inp = document.getElementById('tpEmail'); if (inp && !resend) inp.value = '';
+    } catch (e) { team.msg = e.message; team.kind = 'bad'; }
+    team.busy = false; renderTeam();
+    loadTeam();
+  }
+  async function removePerson(id) {
+    if (team.armed !== id) {
+      team.armed = id; clearTimeout(team.armTimer);
+      team.armTimer = setTimeout(function () { team.armed = null; renderTeam(); }, 4000);
+      renderTeam(); return;
+    }
+    clearTimeout(team.armTimer); team.armed = null;
+    var who = (team.people || []).filter(function (u) { return u.id === id; })[0];
+    try {
+      await staff('remove', { id: id });
+      team.msg = (who ? (who.name || who.email) : 'That person') + ' can no longer sign in.'; team.kind = 'ok';
+    } catch (e) { team.msg = e.message; team.kind = 'bad'; }
+    loadTeam();
+  }
+  function openTeam() {
+    var p = document.getElementById('teamPanel');
+    team.msg = ''; team.armed = null;
+    p.hidden = false; document.documentElement.classList.add('lock');
+    renderTeam(); loadTeam();
+    setTimeout(function () { var i = document.getElementById('tpEmail'); if (i) i.focus(); }, 50);
+  }
+  function closeTeam() {
+    var p = document.getElementById('teamPanel');
+    p.hidden = true; document.documentElement.classList.remove('lock');
+    var b = document.getElementById('teamBtn'); if (b) b.focus();
   }
 
   sb.auth.onAuthStateChange(function (event, session) {

@@ -4,7 +4,7 @@
  *    and keeps a copy on the device.
  * 2. Keeps the app's own files on the device so it opens quickly from the home screen.
  */
-var SHELL = 'bakery-shell-v1';
+var SHELL = 'bakery-shell-v2';
 var SHELL_FILES = ['./', './index.html', './app-backend.js', './config.js', './vendor/supabase.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', function (e) {
