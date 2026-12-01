@@ -10,6 +10,9 @@ create table if not exists public.docs (
   updated_by uuid default auth.uid(),
   primary key (collection, id)
 );
+-- (An earlier attempt created this table without these columns.)
+alter table public.docs add column if not exists updated_at timestamptz not null default now();
+alter table public.docs add column if not exists updated_by uuid default auth.uid();
 create index if not exists docs_collection_idx on public.docs (collection);
 alter table public.docs replica identity full;
 alter table public.docs enable row level security;
@@ -22,7 +25,16 @@ create table if not exists public.profiles (
 );
 alter table public.profiles enable row level security;
 
+-- Table access for signed-in people and the setup script (newer projects don't grant this automatically).
+grant usage on schema public to authenticated, service_role;
+grant select, insert, update, delete on public.docs, public.profiles to authenticated, service_role;
+revoke all on public.docs, public.profiles from anon;
+
 -- Only signed-in team members get in. Public sign-up is turned off, so everyone signed in was invited.
+drop policy if exists "team read" on public.docs;
+drop policy if exists "team insert" on public.docs;
+drop policy if exists "team update" on public.docs;
+drop policy if exists "team delete" on public.docs;
 drop policy if exists "team reads docs" on public.docs;
 drop policy if exists "team adds docs" on public.docs;
 drop policy if exists "team edits docs" on public.docs;
@@ -89,3 +101,8 @@ create policy "team reads photos"   on storage.objects for select to authenticat
 create policy "team adds photos"    on storage.objects for insert to authenticated with check (bucket_id = 'uploads');
 create policy "team changes photos" on storage.objects for update to authenticated using (bucket_id = 'uploads');
 create policy "team deletes photos" on storage.objects for delete to authenticated using (bucket_id = 'uploads');
+
+grant execute on function public.doc_update(text, text, jsonb) to authenticated, service_role;
+grant execute on function public.jsonb_deep_merge(jsonb, jsonb) to authenticated, service_role;
+revoke execute on function public.doc_update(text, text, jsonb) from anon, public;
+notify pgrst, 'reload schema';
