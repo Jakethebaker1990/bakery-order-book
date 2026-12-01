@@ -1,0 +1,6 @@
+# Customer data copied from the claude.ai version: never commit.
+export/
+# Test screenshots
+tools/shot-*.png
+__pycache__/
+node_modules/
