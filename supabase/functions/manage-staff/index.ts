@@ -66,6 +66,12 @@ Deno.serve(async (req) => {
       return reply(409, { code: "already_exists", message: "That person already has an account." });
     }
     const { error } = await admin.auth.admin.inviteUserByEmail(email, { redirectTo: body.redirectTo });
+    if (error && /not authorized|authorized address/i.test(error.message)) {
+      return reply(422, {
+        code: "email_not_set_up",
+        message: "Supabase's built-in email only sends to your own address. Set up email sending in Supabase (Authentication → Emails → SMTP), then try again.",
+      });
+    }
     if (error) {
       const rate = /rate|too many|limit/i.test(error.message);
       return reply(rate ? 429 : 502, {
